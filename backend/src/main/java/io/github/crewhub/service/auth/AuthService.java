@@ -11,18 +11,18 @@ import io.github.crewhub.repository.user.UserRepository;
 import io.github.crewhub.service.token.TokenService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-
-/**
- * 인증 인가 서비스
- */
 @Service
 @RequiredArgsConstructor
 @Transactional(readOnly = true)
 public class AuthService {
+    private static final Logger log = LoggerFactory.getLogger(AuthService.class);
+
     private final UserRepository userRepository;
 
     private final PasswordEncoder passwordEncoder;
@@ -31,28 +31,22 @@ public class AuthService {
     private final LoginFailService loginFailService;
     private final LoginAttemptService loginAttemptService;
 
-    public User login(LoginRequest loginRequest, HttpServletRequest request) {
-        loginAttemptService.recordLoginAttempt(request);
-
-        String email = trim(loginRequest.email());
-
-        LoginFailUser loginFailUser = loginFailService.checkBlocked(email);
-
-        User user = userRepository.findByEmail(email).orElse(null);
-
-        if (user == null) {
-            loginFailService.fail(loginFailUser);
-            throw new BusinessException(ErrorCode.INVALID_LOGIN);
-        }
-
-        validatePassword(
-                email,
-                loginRequest.password(),
-                user.getPassword(),
-                loginFailUser
+    public LoginResponse login(LoginRequest request) {
+        User user = userRepository.findByEmail(request.email()).orElseThrow(
+                () -> new BusinessException(ErrorCode.INVALID_LOGIN)
         );
 
-        return user;
+        validatePassword(request.password(), user.getPassword());
+
+        String accessToken = jwtProvider.generateToken(new CustomUserDetails(user));
+
+        log.info("User login succeeded: userId={}", user.getId());
+
+        return LoginResponse.builder()
+                .userId(user.getId())
+                .username(user.getUsername())
+                .accessToken(accessToken)
+                .build();
     }
 
     @Transactional
@@ -63,19 +57,23 @@ public class AuthService {
         String username = trim(request.username());
 
         User user = User.builder()
-                .username(username)
-                .email(email)
-                .password(passwordEncoder.encode(
-                        request.password()
-                ))
+                .username(request.username())
+                .email(request.email())
+                .password(passwordEncoder.encode(request.password()))
                 .status(UserStatus.ACTIVE)
                 .build();
 
-        return userRepository.save(user);
-    }
+        User savedUser = userRepository.save(user);
 
-    private String trim(String value) {
-        return value == null ? null : value.trim();
+        String accessToken = jwtProvider.generateToken(new CustomUserDetails(savedUser));
+
+        log.info("User signup succeeded: userId={}", savedUser.getId());
+
+        return SignUpResponse.builder()
+                .userId(savedUser.getId())
+                .username(savedUser.getUsername())
+                .accessToken(accessToken)
+                .build();
     }
 
     private void validateDuplicateUser(SignUpRequest request) {
