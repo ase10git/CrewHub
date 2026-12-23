@@ -10,6 +10,8 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -25,16 +27,15 @@ import java.io.IOException;
  */
 @Component
 @RequiredArgsConstructor
-public class JwtAuthenticationFilter  extends OncePerRequestFilter {
+public class JwtAuthenticationFilter extends OncePerRequestFilter {
+    private static final Logger log = LoggerFactory.getLogger(JwtAuthenticationFilter.class);
+
     private final JwtProvider jwtProvider;
     private final CustomUserDetailsService userDetailsService;
     private final TokenService tokenService;
 
     @Override
-    protected boolean shouldNotFilter(
-            HttpServletRequest request
-    ) {
-
+    protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getServletPath();
 
         return path.startsWith("/api/auth")
@@ -62,38 +63,36 @@ public class JwtAuthenticationFilter  extends OncePerRequestFilter {
             String userId = jwtProvider.extractUserId(claims);
 
             if (userId != null
-                    && SecurityContextHolder
-                    .getContext()
-                    .getAuthentication() == null) {
+                    && SecurityContextHolder.getContext().getAuthentication() == null) {
+                UserDetails userDetails = userDetailsService.loadUserByUsername(userId);
 
-                UserDetails userDetails
-                        = userDetailsService
-                        .loadUserByUsername(userId);
+                if (jwtProvider.isTokenValid(jwt, userDetails)) {
+                    UsernamePasswordAuthenticationToken authToken =
+                            new UsernamePasswordAuthenticationToken(
+                                    userDetails,
+                                    null,
+                                    userDetails.getAuthorities()
+                            );
 
-                jwtProvider.validateTokenUser(userId, userDetails);
-                
-                UsernamePasswordAuthenticationToken authToken
-                        = new UsernamePasswordAuthenticationToken(
-                        userDetails,
-                        null,
-                        userDetails.getAuthorities()
-                );
+                    authToken.setDetails(
+                            new WebAuthenticationDetailsSource().buildDetails(request)
+                    );
 
-                authToken.setDetails(
-                        new WebAuthenticationDetailsSource()
-                                .buildDetails(request)
-                );
-
-                SecurityContext context =
-                        SecurityContextHolder.createEmptyContext();
-
-                context.setAuthentication(authToken);
-
-                SecurityContextHolder.setContext(context);
+                    SecurityContext context = SecurityContextHolder.createEmptyContext();
+                    context.setAuthentication(authToken);
+                    SecurityContextHolder.setContext(context);
+                }
             }
-        } catch (JwtException | BusinessException e) {
+        } catch (JwtException e) {
+            log.warn(
+                    "JWT authentication failed: method={}, uri={}, reason={}",
+                    request.getMethod(),
+                    request.getRequestURI(),
+                    e.getClass().getSimpleName()
+            );
             SecurityContextHolder.clearContext();
         }
+
         filterChain.doFilter(request, response);
     }
 }
