@@ -44,3 +44,5 @@ bin/
 
 ### .env ###
 .env
+
+*/node_modules
